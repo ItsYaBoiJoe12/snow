@@ -136,10 +136,10 @@ const COLORS = ['#58a6ff','#f0883e','#3fb950','#d2a8ff','#ff7b72','#e3b341','#56
 const OM = [['gfs_seamless','GFS'],['ecmwf_ifs025','ECMWF'],['icon_seamless','ICON (DWD)'],['gem_seamless','GEM (Canada)'],
   ['meteofrance_seamless','Météo-France'],['ukmo_seamless','UK Met Office'],['gfs_hrrr','HRRR (short range)'],['ncep_nbm_conus','NBM (NWS blend)']];
 const $ = id => document.getElementById(id);
-const defaults = { lat: 41.5645, lon: -71.5497, thr: 27, minh: 2, mode: 'air', range: '48', off: [] };
+const defaults = { lat: 41.517, lon: -71.528, thr: 27, minh: 2, mode: 'air', range: '48', off: [] };
 let S = Object.assign({}, defaults);
-try { Object.assign(S, JSON.parse(localStorage.getItem('snowwx') || '{}')); } catch (e) {}
-const save = () => { try { localStorage.setItem('snowwx', JSON.stringify(S)); } catch (e) {} };
+try { Object.assign(S, JSON.parse(localStorage.getItem('snowwx2') || '{}')); } catch (e) {}
+const save = () => { try { localStorage.setItem('snowwx2', JSON.stringify(S)); } catch (e) {} };
 let results = []; // {id,name,color,pts,error}
 let updated = null;
 
