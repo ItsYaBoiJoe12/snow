@@ -29,12 +29,24 @@ svg{width:100%;height:auto;display:block}
 th,td{padding:4px 8px;text-align:right;border-bottom:1px solid var(--line);white-space:nowrap}th{position:sticky;top:0;background:var(--card);color:var(--mut);font-weight:600}
 th:first-child,td:first-child{text-align:left}td.c{color:#79b8ff;font-weight:700}td.avg{font-weight:700}
 tr.go td:first-child{border-left:4px solid var(--go)}tr.maybe td:first-child{border-left:4px solid var(--maybe)}tr.day td{background:#0d1117;color:var(--mut);font-weight:700;text-align:left}
+details summary{cursor:pointer;font-weight:600}
+#simple{padding:16px}.lbl{color:var(--mut);font-size:13px}.bigtemp{font-size:64px;font-weight:800;line-height:1.05;margin:2px 0}
+.verdict{font-size:20px;font-weight:800;padding:10px 12px;border-radius:8px;margin:10px 0 14px}
+.verdict.yes{background:rgba(47,129,247,.2);color:#79b8ff}.verdict.maybe{background:rgba(210,153,34,.2);color:#e3b341}.verdict.no{background:#21262d;color:#c9d1d9}
+.bar{height:16px;background:#21262d;border-radius:8px;overflow:hidden;flex:1;min-width:90px}.bar i{display:block;height:100%;border-radius:8px}
+.bar.hi i{background:#2f81f7}.bar.mid i{background:#d29922}.bar.lo i{background:#6e7681}
+.brow{display:flex;align-items:center;gap:10px;margin:6px 0}.brow b{min-width:44px;text-align:right;font-size:17px}
+.night{padding:9px 0;border-top:1px solid var(--line)}.night .nm{font-weight:700}.night .dt{color:var(--mut);font-size:13px}
+.how{color:var(--mut);font-size:13px;margin-top:12px;padding-top:10px;border-top:1px solid var(--line)}
+#more>summary{font-size:16px}#more>.card{margin-top:12px}.grn{color:#3fb950}.ghost{background:#30363d;border-color:#3d444d}
 .err{color:var(--red);font-size:13px}.note{color:var(--mut);font-size:12px;margin-top:8px}
 </style>
 </head>
 <body>
 <h1>❄ Snowmaking Weather</h1>
-<div class="sub" id="sub">Loading…</div>
+<div class="card" id="simple"><div class="lbl">Loading forecasts…</div></div>
+<div class="sub" id="sub"></div>
+<details class="card" id="more"><summary>Details, chart &amp; settings</summary>
 
 <div class="card">
   <div class="controls">
@@ -50,11 +62,22 @@ tr.go td:first-child{border-left:4px solid var(--go)}tr.maybe td:first-child{bor
   <div class="note">Click a source to leave it out of the average. Combined = simple average of the sources that cover each hour.</div>
 </div>
 
+<details class="card" id="wlcard"><summary>Davis WeatherLink — your station <span id="wlstat" style="color:var(--mut);font-weight:400"></span></summary>
+  <div class="controls" style="margin-top:10px">
+    <label>API key<input id="wlkey" type="text" autocomplete="off" style="width:210px"></label>
+    <label>API secret<input id="wlsec" type="password" autocomplete="off" style="width:210px"></label>
+    <label>Station ID (optional)<input id="wlid" type="text" inputmode="numeric" style="width:120px"></label>
+    <button id="wlsave">Save &amp; connect</button><button id="wlclear" class="ghost">Forget keys</button>
+  </div>
+  <div class="note" id="wlmsg">Get the key and secret at weatherlink.com → Account → Generate v2 Key. They are saved only in this browser, never in the page's code. Leave Station ID blank to use the first station on the account.</div>
+  <div id="wlbias"></div>
+</details>
 <div class="card hero" id="hero"></div>
 <div class="card"><h2>Temperature by source</h2><div id="chart"></div></div>
 <div class="card"><h2>Snowmaking windows</h2><div id="wins"></div></div>
 <div class="card"><h2>Hour by hour</h2><div class="tw" id="tbl"></div></div>
 
+</details>
 <script>
 const HOUR = 3600;
 function cToF(c) { return c * 9 / 5 + 32; }
@@ -143,12 +166,12 @@ const save = () => { try { localStorage.setItem('snowwx2', JSON.stringify(S)); }
 let results = []; // {id,name,color,pts,error}
 let updated = null;
 
-async function getJSON(url) {
+async function getJSON(url, opts) {
   // no AbortController/options: some in-app viewers proxy fetch and cannot clone a signal
   let to;
   const timeout = new Promise((_, rej) => { to = setTimeout(() => rej(new Error('timed out')), 20000); });
   try {
-    const r = await Promise.race([fetch(url), timeout]);
+    const r = await Promise.race([fetch(url, opts), timeout]);
     if (!r.ok) throw new Error('HTTP ' + r.status);
     return await r.json();
   } finally { clearTimeout(to); }
@@ -183,13 +206,60 @@ const SOURCES = [{ id: 'nws', name: 'NWS (official)', fn: nwsFetch }, { id: 'met
   .concat(OM.map(([m, n]) => ({ id: m, name: n, fn: omFetch(m) })));
 SOURCES.forEach((s, i) => s.color = COLORS[i % COLORS.length]);
 
+const WLK = 'snowwx2_wl', LOGK = 'snowwx2_log';
+function loadWL() { try { return JSON.parse(localStorage.getItem(WLK) || '{}'); } catch (e) { return {}; } }
+function saveWL(w) { try { localStorage.setItem(WLK, JSON.stringify(w)); } catch (e) {} }
+function readLog() { try { return JSON.parse(localStorage.getItem(LOGK) || '[]'); } catch (e) { return []; } }
+let wl = null; // {temp,hum,ts,id} or {error}
+async function wlGet() {
+  const W = loadWL(); if (!W.key || !W.sec) return null;
+  try {
+    const hdr = { headers: { 'X-Api-Secret': W.sec } };
+    let id = W.id;
+    if (!id) {
+      const s = await getJSON('https://api.weatherlink.com/v2/stations?api-key=' + encodeURIComponent(W.key), hdr);
+      const st = (s.stations || []); if (!st.length) throw new Error('no stations on this account');
+      id = st[0].station_id;
+    }
+    const j = await getJSON('https://api.weatherlink.com/v2/current/' + encodeURIComponent(id) + '?api-key=' + encodeURIComponent(W.key), hdr);
+    const PREF = [10, 23, 6, 12];
+    const cands = [];
+    (j.sensors || []).forEach(s => (s.data || []).forEach(d => {
+      const temp = typeof d.temp === 'number' ? d.temp : (typeof d.temp_out === 'number' ? d.temp_out : null);
+      if (temp == null || temp < -60 || temp > 140) return;
+      const hum = typeof d.hum === 'number' ? d.hum : (typeof d.hum_out === 'number' ? d.hum_out : null);
+      cands.push({ temp, hum, ts: d.ts, pref: PREF.includes(s.data_structure_type) ? 0 : 1 });
+    }));
+    if (!cands.length) throw new Error('no outdoor temperature in the station data');
+    cands.sort((a, b) => a.pref - b.pref);
+    return { temp: cands[0].temp, hum: cands[0].hum, ts: cands[0].ts || Math.floor(Date.now() / 1000), id };
+  } catch (e) {
+    const m = String(e && e.message || e);
+    return { error: /Failed to fetch|Load failed|NetworkError/i.test(m) ? 'the browser could not reach WeatherLink (wrong key/secret, or WeatherLink does not allow web pages to call it)' : m };
+  }
+}
+function logStation() {
+  const t = hr(Date.now() / 1000), d = {};
+  results.forEach(r => { if (r.error) return; const p = r.pts.find(q => q.t === t); if (p) d[r.id] = +(p.temp - wl.temp).toFixed(2); });
+  if (!Object.keys(d).length) return;
+  let log = readLog().filter(e => e.t !== t); log.push({ t, a: wl.temp, d }); log = log.slice(-500);
+  try { localStorage.setItem(LOGK, JSON.stringify(log)); } catch (e) {}
+}
+function biasHTML() {
+  const log = readLog(); if (!log.length) return '';
+  const agg = {}; log.forEach(e => Object.entries(e.d).forEach(([id, v]) => (agg[id] = agg[id] || []).push(v)));
+  const rows = SOURCES.filter(s => agg[s.id]).map(s => { const a = agg[s.id], m = a.reduce((x, y) => x + y, 0) / a.length;
+    return `<tr><td style="color:${s.color}">${esc(s.name)}</td><td>${m > 0 ? '+' : ''}${m.toFixed(1)}°</td><td>${a.length}</td></tr>`; }).join('');
+  return `<h2 style="margin-top:12px">How each source compares to your station</h2><div class="tw" style="max-height:300px"><table><thead><tr><th>Source</th><th>Avg difference</th><th>Hours logged</th></tr></thead><tbody>${rows}</tbody></table></div>
+  <div class="note">Plus means the source reads warmer than your station. One reading is saved per hour while this page is open, in this browser only, so it builds up over days.</div>`;
+}
 async function load() {
   $('go').disabled = true; $('go').textContent = 'Loading…';
-  const out = await Promise.allSettled(SOURCES.map(s => s.fn()));
+  const [out, w] = await Promise.all([Promise.allSettled(SOURCES.map(s => s.fn())), wlGet()]);
   results = SOURCES.map((s, i) => out[i].status === 'fulfilled'
     ? { id: s.id, name: s.name, color: s.color, pts: out[i].value }
     : { id: s.id, name: s.name, color: s.color, pts: [], error: String(out[i].reason && out[i].reason.message || out[i].reason) });
-  updated = new Date();
+  updated = new Date(); wl = w; if (wl && !wl.error) logStation();
   $('go').disabled = false; $('go').textContent = 'Refresh';
   render();
 }
@@ -217,7 +287,7 @@ function render() {
   document.querySelectorAll('.chip[data-id]').forEach(el => el.onclick = () => {
     const id = el.dataset.id; S.off = S.off.includes(id) ? S.off.filter(x => x !== id) : S.off.concat(id); save(); render(); });
 
-  if (!live.length) { $('hero').className = 'card hero'; $('hero').innerHTML = '<div class="big">No forecast data loaded</div><div class="small">Check your internet connection, then hit Refresh.</div>'; $('chart').innerHTML = $('wins').innerHTML = $('tbl').innerHTML = ''; return; }
+  if (!live.length) { $('hero').className = 'card hero'; $('hero').innerHTML = '<div class="big">No forecast data loaded</div><div class="small">Check your internet connection, then hit Refresh.</div>'; $('chart').innerHTML = $('wins').innerHTML = $('tbl').innerHTML = ''; $('simple').innerHTML = '<div class="verdict no">No forecast data loaded</div><div class="lbl">Check your internet connection, then open the details below and press Refresh.</div>'; return; }
 
   // windows
   const likely = findWindows(all, r => rowStatus(r, thr) === 'go', +S.minh);
@@ -234,8 +304,21 @@ function render() {
   $('hero').className = 'card hero ' + cls;
   $('hero').innerHTML = `<div class="big">${big}</div><div class="small">${small}</div>`;
 
+  // station
+  let actual = null;
+  if (wl && !wl.error) {
+    actual = S.mode === 'wet' ? wetBulbF(wl.temp, wl.hum) : wl.temp;
+    const ageMin = Math.round((Date.now() / 1000 - wl.ts) / 60), stale = ageMin > 90;
+    const diff = actual != null && cur ? actual - cur.mean : null;
+    $('wlstat').innerHTML = `· <span class="${stale ? 'err' : 'grn'}">${actual == null ? '—' : actual.toFixed(1) + '°'} ${modeName()}, ${stale ? 'stale: ' : ''}${ageMin} min ago</span>`;
+    $('hero').querySelector('.small').innerHTML += `<br><b class="grn">Your station: ${actual == null ? '—' : actual.toFixed(1) + '°'}</b>${diff == null ? '' : ` — forecast average for this hour is ${cur.mean.toFixed(1)}° (station is ${Math.abs(diff).toFixed(1)}° ${diff < 0 ? 'colder' : 'warmer'})`}${stale ? ' <span class="err">(station reading is ' + ageMin + ' min old)</span>' : ''}`;
+  } else if (wl && wl.error) { $('wlstat').innerHTML = `· <span class="err">not connected</span>`; $('wlmsg').innerHTML = `<span class="err">WeatherLink: ${esc(wl.error)}</span>`; }
+  else $('wlstat').textContent = '· not connected';
+  $('wlbias').innerHTML = biasHTML();
+  renderSimple({ all, live, thr, cur, actual, nextL, nextP, likelyNow });
+
   // chart
-  $('chart').innerHTML = chart(vis, live, thr);
+  $('chart').innerHTML = chart(vis, live, thr, actual);
 
   // windows list
   const rowsW = possible.filter(w => w.end > now).map(w => {
@@ -259,11 +342,58 @@ function render() {
   $('tbl').innerHTML = h + '</tbody></table>';
 }
 
-function chart(rows, live, thr) {
+const fDate = new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' });
+const fH24 = new Intl.DateTimeFormat('en-US', { timeZone: TZ, hour: 'numeric', hour12: false });
+const fWday = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', weekday: 'long' });
+function nightKey(t) { // night = 6 PM to 8 AM Eastern; key = the date the night starts on
+  const d = new Date(t * 1000), h = +fH24.format(d) % 24;
+  if (h >= 8 && h < 18) return null;
+  return h < 8 ? fDate.format(new Date(d.getTime() - 12 * 3600 * 1000)) : fDate.format(d);
+}
+const pcls = p => p >= 60 ? 'hi' : p >= 30 ? 'mid' : 'lo';
+const barHTML = p => `<div class="bar ${pcls(p)}"><i style="width:${p}%"></i></div>`;
+function renderSimple(o) {
+  const { all, live, thr, cur, actual, nextL, nextP, likelyNow } = o;
+  const temp = actual != null ? actual : cur.mean;
+  const src = actual != null ? 'measured by your weather station' : 'forecast average of ' + live.length + ' sources';
+  const nowPct = Math.round(100 * cur.nBelow / cur.n);
+  let cls, verdict;
+  if (temp <= thr) { cls = 'yes'; verdict = 'YES — cold enough to make snow' + (likelyNow ? ' until about ' + fAll.format(D(likelyNow.end)) : ''); }
+  else if (nextL) { cls = 'no'; verdict = `NOT YET — next good window: ${fAll.format(D(nextL.start))} to ${fAll.format(D(nextL.end))}`; }
+  else if (nextP) { cls = 'maybe'; verdict = `MAYBE — some forecasts get cold enough around ${fAll.format(D(nextP.start))}`; }
+  else { cls = 'no'; verdict = `NO — nothing at or below ${thr}° in the forecast`; }
+  const minh = +S.minh, groups = new Map();
+  all.forEach(r => { const k = nightKey(r.t); if (k) { if (!groups.has(k)) groups.set(k, []); groups.get(k).push(r); } });
+  const tk = nightKey(Date.now() / 1000) || fDate.format(new Date());
+  const nights = [...groups.entries()].slice(0, 5).map(([k, rs]) => {
+    let yesN = 0, tot = 0;
+    live.forEach(s => {
+      const ser = rs.map(r => { const v = r.vals.find(q => q.id === s.id); return v ? { t: r.t, v: v.v } : null; }).filter(Boolean);
+      if (ser.length < minh) return; tot++;
+      let run = 0, best = 0, prev = null;
+      ser.forEach(p => { run = p.v <= thr ? ((run > 0 && p.t - prev === 3600) ? run + 1 : 1) : 0; prev = p.t; best = Math.max(best, run); });
+      if (best >= minh) yesN++;
+    });
+    if (!tot) return '';
+    const p = Math.round(100 * yesN / tot), low = Math.min(...rs.map(r => r.mean));
+    const nm = k === tk ? 'Tonight' : fWday.format(new Date(k + 'T12:00:00Z')) + ' night';
+    return `<div class="night"><div class="brow"><span class="nm" style="min-width:132px">${nm}</span>${barHTML(p)}<b>${p}%</b></div>
+      <div class="dt">${yesN} of ${tot} forecasts say ${minh}+ hours at or below ${thr}° · expected low about ${deg(low)}</div></div>`;
+  }).join('');
+  $('simple').innerHTML = `<div class="lbl">Right now at Yawgoo Valley</div><div class="bigtemp">${Math.round(temp)}°F</div>
+    <div class="lbl">${src} · ${modeName()}</div>
+    <div class="verdict ${cls}">${verdict}</div>
+    <div class="lbl">Forecasts that say it is cold enough right now</div>
+    <div class="brow">${barHTML(nowPct)}<b>${nowPct}%</b></div>
+    <h2 style="margin-top:18px">Coming nights (6 PM – 8 AM)</h2>${nights || '<div class="lbl">No night data yet.</div>'}
+    <div class="how"><b>How to read this:</b> we check ${live.length} different weather forecasts. The percent is how many of them agree it will be ${thr}°F or colder, which is cold enough for snowmaking. <b>60% or more</b> = good chance. <b>Under 30%</b> = unlikely. The farther out the night, the less certain it is. Tap “Details, chart &amp; settings” below for the full chart.</div>`;
+}
+function chart(rows, live, thr, actual) {
   if (!rows.length) return '<div style="color:var(--mut)">No data in range.</div>';
   const W = 1000, H = 340, L = 44, R = 12, T = 12, B = 34;
   const t0 = rows[0].t, t1 = rows[rows.length - 1].t + 3600;
   let lo = Math.min(thr, ...rows.map(r => r.min)), hi = Math.max(thr, ...rows.map(r => r.max));
+  if (actual != null) { lo = Math.min(lo, actual); hi = Math.max(hi, actual); }
   lo = Math.floor(lo - 2); hi = Math.ceil(hi + 2);
   const x = t => L + (t - t0) / (t1 - t0) * (W - L - R), y = v => T + (hi - v) / (hi - lo) * (H - T - B);
   let s = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Temperature forecast by source">`;
@@ -282,6 +412,7 @@ function chart(rows, live, thr) {
   }
   s += `<polyline points="${rows.map(r => `${x(r.t + 1800).toFixed(1)},${y(r.mean).toFixed(1)}`).join(' ')}" fill="none" stroke="#fff" stroke-width="3"/>`;
   s += `<line x1="${L}" x2="${W - R}" y1="${y(thr)}" y2="${y(thr)}" stroke="#f85149" stroke-width="1.5" stroke-dasharray="6 4"/><text x="${W - R - 4}" y="${y(thr) - 5}" text-anchor="end" fill="#f85149" font-size="12" font-weight="700">${thr}°F</text>`;
+  if (actual != null) { const ax = x(Math.max(t0, Math.min(t1, Date.now() / 1000))); s += `<circle cx="${ax}" cy="${y(actual)}" r="7" fill="#3fb950" stroke="#fff" stroke-width="2"/><text x="${ax + 11}" y="${y(actual) + 4}" fill="#3fb950" font-size="12" font-weight="700">your station ${actual.toFixed(0)}°</text>`; }
   return s + `</svg><div class="note">White = combined average. Blue shading = average at/below ${thr}°. Amber = only some sources at/below.</div>`;
 }
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -294,7 +425,12 @@ function bind() {
   $('mode').onchange = $('range').onchange = () => { S.mode = $('mode').value; S.range = $('range').value; save(); if (results.length) render(); };
   ['thr', 'minh'].forEach(id => $(id).onchange = () => { const v = parseFloat($(id).value); if (!isNaN(v)) { S[id] = v; save(); if (results.length) render(); } });
 }
-bind(); load(); setInterval(load, 30 * 60 * 1000);
+function bindWL() {
+  const W = loadWL(); $('wlkey').value = W.key || ''; $('wlsec').value = W.sec || ''; $('wlid').value = W.id || '';
+  $('wlsave').onclick = () => { saveWL({ key: $('wlkey').value.trim(), sec: $('wlsec').value.trim(), id: $('wlid').value.trim() }); $('wlmsg').textContent = 'Connecting…'; load(); };
+  $('wlclear').onclick = () => { saveWL({}); try { localStorage.removeItem(LOGK); } catch (e) {} $('wlkey').value = $('wlsec').value = $('wlid').value = ''; wl = null; $('wlmsg').textContent = 'Keys and the saved comparison log were removed from this browser.'; if (results.length) render(); };
+}
+bindWL(); bind(); load(); setInterval(load, 30 * 60 * 1000);
 </script>
 </body>
 </html>
