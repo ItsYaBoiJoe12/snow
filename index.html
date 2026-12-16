@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Yawgoo Snowmaking Weather</title>
+<style>
+:root{--bg:#0d1117;--card:#161b22;--line:#2a313c;--tx:#e6edf3;--mut:#8b949e;--go:#2f81f7;--gobg:rgba(47,129,247,.18);--maybe:#d29922;--no:#8b949e;--red:#f85149}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font:15px/1.4 system-ui,Segoe UI,Roboto,sans-serif;padding:14px;max-width:1100px;margin-inline:auto}
+h1{font-size:20px;margin:0 0 2px}h2{font-size:15px;margin:0 0 8px;color:var(--mut);font-weight:600;text-transform:uppercase;letter-spacing:.04em}
+.sub{color:var(--mut);font-size:13px;margin-bottom:12px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px;margin-bottom:12px}
+.controls{display:flex;flex-wrap:wrap;gap:10px;align-items:end}
+label{display:flex;flex-direction:column;font-size:12px;color:var(--mut);gap:3px}
+input,select,button{background:#0d1117;color:var(--tx);border:1px solid var(--line);border-radius:6px;padding:6px 8px;font:inherit}
+input{width:92px}button{cursor:pointer;background:#238636;border-color:#2ea043;font-weight:600}button:hover{filter:brightness(1.15)}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.chip{display:flex;align-items:center;gap:6px;border:1px solid var(--line);border-radius:999px;padding:3px 10px;font-size:12px;cursor:pointer;user-select:none}
+.chip i{width:10px;height:10px;border-radius:50%;display:inline-block}
+.chip.off{opacity:.4;text-decoration:line-through}.chip.fail{border-color:var(--red);color:var(--red);cursor:default;text-decoration:none;opacity:1}
+.hero{border-left:5px solid var(--no)}.hero.go{border-left-color:var(--go)}.hero.maybe{border-left-color:var(--maybe)}
+.hero .big{font-size:22px;font-weight:700}.hero .small{color:var(--mut);font-size:13px;margin-top:2px}
+.win{display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px;padding:8px 0;border-top:1px solid var(--line)}
+.win:first-of-type{border-top:0}.tag{font-size:11px;font-weight:700;padding:2px 7px;border-radius:999px}
+.tag.go{background:var(--gobg);color:#79b8ff}.tag.maybe{background:rgba(210,153,34,.2);color:#e3b341}
+svg{width:100%;height:auto;display:block}
+.tw{overflow:auto;max-height:480px}table{border-collapse:collapse;width:100%;font-size:13px}
+th,td{padding:4px 8px;text-align:right;border-bottom:1px solid var(--line);white-space:nowrap}th{position:sticky;top:0;background:var(--card);color:var(--mut);font-weight:600}
+th:first-child,td:first-child{text-align:left}td.c{color:#79b8ff;font-weight:700}td.avg{font-weight:700}
+tr.go td:first-child{border-left:4px solid var(--go)}tr.maybe td:first-child{border-left:4px solid var(--maybe)}tr.day td{background:#0d1117;color:var(--mut);font-weight:700;text-align:left}
+.err{color:var(--red);font-size:13px}.note{color:var(--mut);font-size:12px;margin-top:8px}
+</style>
+</head>
+<body>
+<h1>❄ Snowmaking Weather</h1>
+<div class="sub" id="sub">Loading…</div>
+
+<div class="card">
+  <div class="controls">
+    <label>Latitude<input id="lat" type="number" step="0.0001"></label>
+    <label>Longitude<input id="lon" type="number" step="0.0001"></label>
+    <label>Snowmaking temp ≤ (°F)<input id="thr" type="number" step="0.5"></label>
+    <label>Min window (hrs)<input id="minh" type="number" min="1" max="24"></label>
+    <label>Measure<select id="mode"><option value="air">Air temp</option><option value="wet">Wet-bulb temp</option></select></label>
+    <label>Show<select id="range"><option value="48">Next 48 hrs</option><option value="96">Next 4 days</option><option value="168">Next 7 days</option></select></label>
+    <button id="go">Refresh</button>
+  </div>
+  <div class="chips" id="chips"></div>
+  <div class="note">Click a source to leave it out of the average. Combined = simple average of the sources that cover each hour.</div>
+</div>
+
+<div class="card hero" id="hero"></div>
+<div class="card"><h2>Temperature by source</h2><div id="chart"></div></div>
+<div class="card"><h2>Snowmaking windows</h2><div id="wins"></div></div>
+<div class="card"><h2>Hour by hour</h2><div class="tw" id="tbl"></div></div>
+
+<script>
+const HOUR = 3600;
+function cToF(c) { return c * 9 / 5 + 32; }
+function wetBulbF(tF, rh) {
+  if (rh == null || isNaN(rh)) return null;
+  rh = Math.min(100, Math.max(1, rh));
+  const T = (tF - 32) * 5 / 9;
+  const tw = T * Math.atan(0.151977 * Math.sqrt(rh + 8.313659)) + Math.atan(T + rh) - Math.atan(rh - 1.676331)
+    + 0.00391838 * Math.pow(rh, 1.5) * Math.atan(0.023101 * rh) - 4.686035;
+  return tw * 9 / 5 + 32;
+}
+// pts: sorted [{t (sec, on the hour), temp (F), rh}] -> fills gaps up to 6h with linear interpolation
+function fillHourly(pts) {
+  const out = [];
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i]; out.push(a);
+    const b = pts[i + 1]; if (!b) break;
+    const gap = b.t - a.t;
+    if (gap > HOUR && gap <= 6 * HOUR) {
+      for (let s = a.t + HOUR; s < b.t; s += HOUR) {
+        const f = (s - a.t) / gap;
+        out.push({ t: s, temp: a.temp + (b.temp - a.temp) * f,
+          rh: (a.rh == null || b.rh == null) ? null : a.rh + (b.rh - a.rh) * f });
+      }
+    }
+  }
+  return out;
+}
+// sources: [{id,name,pts}] -> rows [{t, vals:[{id,v}], n, mean, min, max, nBelow}]
+function combine(sources, mode, thr) {
+  const maps = sources.map(s => {
+    const m = new Map();
+    for (const p of s.pts) {
+      const v = mode === 'wet' ? wetBulbF(p.temp, p.rh) : p.temp;
+      if (v != null && !isNaN(v)) m.set(p.t, v);
+    }
+    return { id: s.id, m };
+  });
+  const ts = new Set(); maps.forEach(x => x.m.forEach((_, t) => ts.add(t)));
+  return [...ts].sort((a, b) => a - b).map(t => {
+    const vals = []; maps.forEach(x => { if (x.m.has(t)) vals.push({ id: x.id, v: x.m.get(t) }); });
+    const arr = vals.map(x => x.v);
+    const mean = arr.reduce((a, b) => a + b, 0) / arr.length;
+    return { t, vals, n: arr.length, mean, min: Math.min(...arr), max: Math.max(...arr),
+      nBelow: arr.filter(v => v <= thr).length };
+  });
+}
+function rowStatus(r, thr) {
+  if (!r || !r.n) return 'none';
+  if (r.mean <= thr) return 'go';
+  if (r.min <= thr) return 'maybe';
+  return 'no';
+}
+// contiguous hourly runs where pred(row) is true, at least minHours long
+function findWindows(rows, pred, minHours) {
+  const wins = []; let cur = null;
+  const close = () => { if (cur && cur.rows.length >= minHours) wins.push(summarize(cur.rows)); cur = null; };
+  for (const r of rows) {
+    if (pred(r)) {
+      if (cur && r.t - cur.rows[cur.rows.length - 1].t === HOUR) cur.rows.push(r);
+      else { close(); cur = { rows: [r] }; }
+    } else close();
+  }
+  close();
+  return wins;
+}
+function summarize(rs) {
+  let low = Infinity, lowT = 0;
+  rs.forEach(r => { if (r.mean < low) { low = r.mean; lowT = r.t; } });
+  return { start: rs[0].t, end: rs[rs.length - 1].t + HOUR, hours: rs.length, low, lowT,
+    agree: rs.reduce((a, r) => a + r.nBelow / r.n, 0) / rs.length, n: Math.max(...rs.map(r => r.n)) };
+}
+
+
+</script>
+<script>
+const TZ = 'America/New_York';
+const COLORS = ['#58a6ff','#f0883e','#3fb950','#d2a8ff','#ff7b72','#e3b341','#56d4dd','#ff9bce','#a5d6ff'];
+const OM = [['gfs_seamless','GFS'],['ecmwf_ifs025','ECMWF'],['icon_seamless','ICON (DWD)'],['gem_seamless','GEM (Canada)'],
+  ['meteofrance_seamless','Météo-France'],['ukmo_seamless','UK Met Office'],['gfs_hrrr','HRRR (short range)'],['ncep_nbm_conus','NBM (NWS blend)']];
+const $ = id => document.getElementById(id);
+const defaults = { lat: 41.5645, lon: -71.5497, thr: 27, minh: 2, mode: 'air', range: '48', off: [] };
+let S = Object.assign({}, defaults);
+try { Object.assign(S, JSON.parse(localStorage.getItem('snowwx') || '{}')); } catch (e) {}
+const save = () => { try { localStorage.setItem('snowwx', JSON.stringify(S)); } catch (e) {} };
+let results = []; // {id,name,color,pts,error}
+let updated = null;
+
+async function getJSON(url) {
+  // no AbortController/options: some in-app viewers proxy fetch and cannot clone a signal
+  let to;
+  const timeout = new Promise((_, rej) => { to = setTimeout(() => rej(new Error('timed out')), 20000); });
+  try {
+    const r = await Promise.race([fetch(url), timeout]);
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return await r.json();
+  } finally { clearTimeout(to); }
+}
+const hr = s => Math.floor(s / 3600) * 3600;
+function omFetch(model) {
+  return async () => {
+    const u = `https://api.open-meteo.com/v1/forecast?latitude=${S.lat}&longitude=${S.lon}&hourly=temperature_2m,relative_humidity_2m&temperature_unit=fahrenheit&timeformat=unixtime&timezone=GMT&forecast_days=8&models=${model}`;
+    const j = await getJSON(u); const h = j.hourly || {};
+    const tk = Object.keys(h).find(k => k.startsWith('temperature_2m')), rk = Object.keys(h).find(k => k.startsWith('relative_humidity_2m'));
+    if (!tk) throw new Error('no temperature data');
+    const pts = [];
+    h.time.forEach((t, i) => { const v = h[tk][i]; if (v != null) pts.push({ t: hr(t), temp: v, rh: rk ? h[rk][i] : null }); });
+    if (!pts.length) throw new Error('model has no data here');
+    return pts;
+  };
+}
+async function nwsFetch() {
+  const p = await getJSON(`https://api.weather.gov/points/${(+S.lat).toFixed(4)},${(+S.lon).toFixed(4)}`);
+  const j = await getJSON(p.properties.forecastHourly);
+  return j.properties.periods.map(x => ({ t: hr(Date.parse(x.startTime) / 1000),
+    temp: x.temperatureUnit === 'C' ? cToF(x.temperature) : x.temperature,
+    rh: x.relativeHumidity && x.relativeHumidity.value != null ? x.relativeHumidity.value : null }));
+}
+async function metFetch() {
+  const j = await getJSON(`https://api.met.no/weatherapi/locationforecast/2.0/compact?lat=${(+S.lat).toFixed(4)}&lon=${(+S.lon).toFixed(4)}`);
+  const pts = j.properties.timeseries.filter(x => x.data.instant.details.air_temperature != null).map(x => ({
+    t: hr(Date.parse(x.time) / 1000), temp: cToF(x.data.instant.details.air_temperature), rh: x.data.instant.details.relative_humidity ?? null }));
+  return fillHourly(pts);
+}
+const SOURCES = [{ id: 'nws', name: 'NWS (official)', fn: nwsFetch }, { id: 'met', name: 'MET Norway', fn: metFetch }]
+  .concat(OM.map(([m, n]) => ({ id: m, name: n, fn: omFetch(m) })));
+SOURCES.forEach((s, i) => s.color = COLORS[i % COLORS.length]);
+
+async function load() {
+  $('go').disabled = true; $('go').textContent = 'Loading…';
+  const out = await Promise.allSettled(SOURCES.map(s => s.fn()));
+  results = SOURCES.map((s, i) => out[i].status === 'fulfilled'
+    ? { id: s.id, name: s.name, color: s.color, pts: out[i].value }
+    : { id: s.id, name: s.name, color: s.color, pts: [], error: String(out[i].reason && out[i].reason.message || out[i].reason) });
+  updated = new Date();
+  $('go').disabled = false; $('go').textContent = 'Refresh';
+  render();
+}
+
+const fDay = new Intl.DateTimeFormat('en-US', { timeZone: TZ, weekday: 'short', month: 'short', day: 'numeric' });
+const fHr = new Intl.DateTimeFormat('en-US', { timeZone: TZ, hour: 'numeric' });
+const fAll = new Intl.DateTimeFormat('en-US', { timeZone: TZ, weekday: 'short', hour: 'numeric' });
+const fTime = new Intl.DateTimeFormat('en-US', { timeZone: TZ, hour: 'numeric', minute: '2-digit' });
+const D = t => new Date(t * 1000);
+const deg = v => Math.round(v) + '°';
+const modeName = () => S.mode === 'wet' ? 'wet-bulb' : 'air temp';
+
+function render() {
+  const live = results.filter(r => !r.error && !S.off.includes(r.id));
+  const now = hr(Date.now() / 1000), endT = now + (+S.range) * 3600;
+  const all = combine(live, S.mode, S.thr).filter(r => r.t >= now);
+  const vis = all.filter(r => r.t < endT);
+  const thr = +S.thr;
+  $('sub').textContent = `${S.lat}, ${S.lon} · ${live.length} of ${results.length} sources used · measuring ${modeName()} ≤ ${thr}°F · updated ${updated ? fTime.format(updated) : '—'} (Eastern)`;
+
+  // chips
+  $('chips').innerHTML = results.map(r => r.error
+    ? `<span class="chip fail" title="${esc(r.error)}">✕ ${esc(r.name)}: ${esc(r.error)}</span>`
+    : `<span class="chip ${S.off.includes(r.id) ? 'off' : ''}" data-id="${r.id}"><i style="background:${r.color}"></i>${esc(r.name)}</span>`).join('');
+  document.querySelectorAll('.chip[data-id]').forEach(el => el.onclick = () => {
+    const id = el.dataset.id; S.off = S.off.includes(id) ? S.off.filter(x => x !== id) : S.off.concat(id); save(); render(); });
+
+  if (!live.length) { $('hero').className = 'card hero'; $('hero').innerHTML = '<div class="big">No forecast data loaded</div><div class="small">Check your internet connection, then hit Refresh.</div>'; $('chart').innerHTML = $('wins').innerHTML = $('tbl').innerHTML = ''; return; }
+
+  // windows
+  const likely = findWindows(all, r => rowStatus(r, thr) === 'go', +S.minh);
+  const possible = findWindows(all, r => rowStatus(r, thr) !== 'no', +S.minh);
+  const cur = all[0], curSt = rowStatus(cur, thr);
+  const likelyNow = likely.find(w => w.start <= now && w.end > now);
+  const nextL = likely.find(w => w.end > now);
+  const nextP = possible.find(w => w.end > now);
+  let cls = '', big = '', small = '';
+  if (likelyNow) { cls = 'go'; big = `GO — cold enough now until ${fAll.format(D(likelyNow.end))}`; small = `${likelyNow.hours} hrs · low ≈ ${deg(likelyNow.low)} around ${fAll.format(D(likelyNow.lowT))} · now ${deg(cur.mean)} (${cur.nBelow}/${cur.n} sources ≤ ${thr}°)`; }
+  else if (nextL) { cls = 'go'; big = `Next window: ${fDay.format(D(nextL.start))}, ${fHr.format(D(nextL.start))} → ${fDay.format(D(nextL.end))}, ${fHr.format(D(nextL.end))}`; small = `${nextL.hours} hrs · low ≈ ${deg(nextL.low)} · now ${deg(cur.mean)}`; }
+  else if (nextP) { cls = 'maybe'; big = `Maybe: ${fDay.format(D(nextP.start))}, ${fHr.format(D(nextP.start))} → ${fHr.format(D(nextP.end))}`; small = `Only some sources get to ${thr}° — the average stays above it. Coldest source ≈ ${deg(Math.min(...all.filter(r => r.t >= nextP.start && r.t < nextP.end).map(r => r.min)))}. Now ${deg(cur.mean)}.`; }
+  else { big = `No ${thr}° window in the forecast`; small = `Now ${deg(cur.mean)} · coldest hour ahead ≈ ${deg(Math.min(...all.map(r => r.mean)))} (average) / ${deg(Math.min(...all.map(r => r.min)))} (coldest source)`; }
+  $('hero').className = 'card hero ' + cls;
+  $('hero').innerHTML = `<div class="big">${big}</div><div class="small">${small}</div>`;
+
+  // chart
+  $('chart').innerHTML = chart(vis, live, thr);
+
+  // windows list
+  const rowsW = possible.filter(w => w.end > now).map(w => {
+    const gh = all.filter(r => r.t >= w.start && r.t < w.end && rowStatus(r, thr) === 'go').length;
+    const lbl = `<b>${fDay.format(D(w.start))}, ${fHr.format(D(w.start))} → ${fDay.format(D(w.end))}, ${fHr.format(D(w.end))}</b>`;
+    const detail = gh ? `${gh} hrs with the average ≤ ${thr}°${gh < w.hours ? ` (${w.hours} hrs counting edges where only some sources get there)` : ''}` : `${w.hours} hrs, only some sources ≤ ${thr}°`;
+    return `<div class="win"><div><span class="tag ${gh ? 'go' : 'maybe'}">${gh ? 'LIKELY' : 'POSSIBLE'}</span> &nbsp;${lbl}</div>
+      <div style="color:var(--mut)">${detail} · low ≈ ${deg(w.low)} (${fAll.format(D(w.lowT))}) · avg ${Math.round(w.agree * 100)}% of sources ≤ ${thr}°</div></div>`;
+  });
+  $('wins').innerHTML = rowsW.length ? rowsW.join('') + `<div class="note">Likely = the combined average is ≤ ${thr}° for part of the window. Possible = at least one source is ≤ ${thr}° but the average isn't. Windows shorter than ${S.minh} hr are hidden.</div>` : `<div style="color:var(--mut)">Nothing at or below ${thr}° in the next ${Math.round(all.length / 24 * 10) / 10} days of data.</div>`;
+
+  // table
+  let h = `<table><thead><tr><th>Time</th><th>Combined</th><th>Low–High</th><th>≤${thr}</th>${live.map(r => `<th style="color:${r.color}">${esc(r.name.split(' ')[0])}</th>`).join('')}</tr></thead><tbody>`;
+  let lastDay = '';
+  for (const r of vis) {
+    const d = fDay.format(D(r.t)); if (d !== lastDay) { h += `<tr class="day"><td colspan="${4 + live.length}">${d}</td></tr>`; lastDay = d; }
+    const st = rowStatus(r, thr), by = new Map(r.vals.map(v => [v.id, v.v]));
+    h += `<tr class="${st}"><td>${fHr.format(D(r.t))}</td><td class="avg">${r.mean.toFixed(1)}°</td><td>${deg(r.min)}–${deg(r.max)}</td><td>${r.nBelow}/${r.n}</td>` +
+      live.map(s => { const v = by.get(s.id); return v == null ? '<td style="color:var(--line)">–</td>' : `<td class="${v <= thr ? 'c' : ''}">${v.toFixed(0)}°</td>`; }).join('') + '</tr>';
+  }
+  $('tbl').innerHTML = h + '</tbody></table>';
+}
+
+function chart(rows, live, thr) {
+  if (!rows.length) return '<div style="color:var(--mut)">No data in range.</div>';
+  const W = 1000, H = 340, L = 44, R = 12, T = 12, B = 34;
+  const t0 = rows[0].t, t1 = rows[rows.length - 1].t + 3600;
+  let lo = Math.min(thr, ...rows.map(r => r.min)), hi = Math.max(thr, ...rows.map(r => r.max));
+  lo = Math.floor(lo - 2); hi = Math.ceil(hi + 2);
+  const x = t => L + (t - t0) / (t1 - t0) * (W - L - R), y = v => T + (hi - v) / (hi - lo) * (H - T - B);
+  let s = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Temperature forecast by source">`;
+  for (let v = Math.ceil(lo / 5) * 5; v <= hi; v += 5) s += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="#2a313c"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end" fill="#8b949e" font-size="12">${v}°</text>`;
+  // shaded go hours
+  for (const r of rows) { const st = rowStatus(r, thr); if (st === 'no' || st === 'none') continue;
+    s += `<rect x="${x(r.t)}" y="${T}" width="${x(r.t + 3600) - x(r.t) + .5}" height="${H - T - B}" fill="${st === 'go' ? 'rgba(47,129,247,.22)' : 'rgba(210,153,34,.14)'}"/>`; }
+  // day gridlines + labels
+  const step = rows.length > 100 ? 24 : 12;
+  for (const r of rows) { const h = +new Intl.DateTimeFormat('en-US', { timeZone: TZ, hour: 'numeric', hour12: false }).format(D(r.t)) % 24;
+    if (h % step === 0) s += `<line x1="${x(r.t)}" x2="${x(r.t)}" y1="${T}" y2="${H - B}" stroke="${h === 0 ? '#3a4351' : '#20262f'}"/><text x="${x(r.t)}" y="${H - 14}" fill="#8b949e" font-size="11" text-anchor="middle">${h === 0 ? fDay.format(D(r.t)) : fHr.format(D(r.t))}</text>`; }
+  // per-source lines
+  for (const src of live) {
+    const pts = rows.map(r => { const v = r.vals.find(q => q.id === src.id); return v ? `${x(r.t + 1800).toFixed(1)},${y(v.v).toFixed(1)}` : null; }).filter(Boolean);
+    if (pts.length > 1) s += `<polyline points="${pts.join(' ')}" fill="none" stroke="${src.color}" stroke-width="1.4" opacity=".6"/>`;
+  }
+  s += `<polyline points="${rows.map(r => `${x(r.t + 1800).toFixed(1)},${y(r.mean).toFixed(1)}`).join(' ')}" fill="none" stroke="#fff" stroke-width="3"/>`;
+  s += `<line x1="${L}" x2="${W - R}" y1="${y(thr)}" y2="${y(thr)}" stroke="#f85149" stroke-width="1.5" stroke-dasharray="6 4"/><text x="${W - R - 4}" y="${y(thr) - 5}" text-anchor="end" fill="#f85149" font-size="12" font-weight="700">${thr}°F</text>`;
+  return s + `</svg><div class="note">White = combined average. Blue shading = average at/below ${thr}°. Amber = only some sources at/below.</div>`;
+}
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+function bind() {
+  ['lat', 'lon', 'thr', 'minh'].forEach(id => $(id).value = S[id]);
+  $('mode').value = S.mode; $('range').value = S.range;
+  $('go').onclick = () => { ['lat', 'lon', 'thr', 'minh'].forEach(id => { const v = parseFloat($(id).value); if (!isNaN(v)) S[id] = v; });
+    S.mode = $('mode').value; S.range = $('range').value; save(); load(); };
+  $('mode').onchange = $('range').onchange = () => { S.mode = $('mode').value; S.range = $('range').value; save(); if (results.length) render(); };
+  ['thr', 'minh'].forEach(id => $(id).onchange = () => { const v = parseFloat($(id).value); if (!isNaN(v)) { S[id] = v; save(); if (results.length) render(); } });
+}
+bind(); load(); setInterval(load, 30 * 60 * 1000);
+</script>
+</body>
+</html>
