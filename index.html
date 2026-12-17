@@ -38,6 +38,7 @@ details summary{cursor:pointer;font-weight:600}
 .brow{display:flex;align-items:center;gap:10px;margin:6px 0}.brow b{min-width:44px;text-align:right;font-size:17px}
 .night{padding:9px 0;border-top:1px solid var(--line)}.night .nm{font-weight:700}.night .dt{color:var(--mut);font-size:13px}
 .how{color:var(--mut);font-size:13px;margin-top:12px;padding-top:10px;border-top:1px solid var(--line)}
+.pair{display:flex;gap:10px;margin:6px 0}.tbox{flex:1;border:2px solid var(--line);border-radius:12px;padding:8px 12px;cursor:pointer}.tbox.on{border-color:#2f81f7;background:rgba(47,129,247,.12)}.tbox .n{font-size:50px;font-weight:800;line-height:1.05}.tbox .t{font-size:12px;color:var(--mut)}.tbox .u{font-size:11px;font-weight:700;color:#79b8ff;min-height:15px}
 #more>summary{font-size:16px}#more>.card{margin-top:12px}.grn{color:#3fb950}.ghost{background:#30363d;border-color:#3d444d}
 .err{color:var(--red);font-size:13px}.note{color:var(--mut);font-size:12px;margin-top:8px}
 </style>
@@ -315,7 +316,10 @@ function render() {
   } else if (wl && wl.error) { $('wlstat').innerHTML = `· <span class="err">not connected</span>`; $('wlmsg').innerHTML = `<span class="err">WeatherLink: ${esc(wl.error)}</span>`; }
   else $('wlstat').textContent = '· not connected';
   $('wlbias').innerHTML = biasHTML();
-  renderSimple({ all, live, thr, cur, actual, nextL, nextP, likelyNow });
+  const nowT = all[0].t, rA = combine(live, 'air', thr).find(r => r.t === nowT), rW = combine(live, 'wet', thr).find(r => r.t === nowT);
+  let airV = rA ? rA.mean : null, wetV = rW ? rW.mean : null;
+  if (wl && !wl.error) { airV = wl.temp; wetV = wl.hum != null ? wetBulbF(wl.temp, wl.hum) : null; }
+  renderSimple({ all, live, thr, cur, actual, nextL, nextP, likelyNow, airV, wetV });
 
   // chart
   $('chart').innerHTML = chart(vis, live, thr, actual);
@@ -353,7 +357,7 @@ function nightKey(t) { // night = 6 PM to 8 AM Eastern; key = the date the night
 const pcls = p => p >= 60 ? 'hi' : p >= 30 ? 'mid' : 'lo';
 const barHTML = p => `<div class="bar ${pcls(p)}"><i style="width:${p}%"></i></div>`;
 function renderSimple(o) {
-  const { all, live, thr, cur, actual, nextL, nextP, likelyNow } = o;
+  const { all, live, thr, cur, actual, nextL, nextP, likelyNow, airV, wetV } = o;
   const temp = actual != null ? actual : cur.mean;
   const src = actual != null ? 'measured by your weather station' : 'forecast average of ' + live.length + ' sources';
   const nowPct = Math.round(100 * cur.nBelow / cur.n);
@@ -380,8 +384,11 @@ function renderSimple(o) {
     return `<div class="night"><div class="brow"><span class="nm" style="min-width:132px">${nm}</span>${barHTML(p)}<b>${p}%</b></div>
       <div class="dt">${yesN} of ${tot} forecasts say ${minh}+ hours at or below ${thr}° · expected low about ${deg(low)}</div></div>`;
   }).join('');
-  $('simple').innerHTML = `<div class="lbl">Right now at Yawgoo Valley</div><div class="bigtemp">${Math.round(temp)}°F</div>
-    <div class="lbl">${src} · ${modeName()}</div>
+  $('simple').innerHTML = `<div class="lbl">Right now at Yawgoo Valley</div><div class="pair">
+      <div class="tbox ${S.mode === 'air' ? 'on' : ''}" data-mode="air"><div class="t">AIR TEMP</div><div class="n">${airV == null ? '—' : Math.round(airV) + '°'}</div><div class="u">${S.mode === 'air' ? '✔ used for the answer' : 'tap to use'}</div></div>
+      <div class="tbox ${S.mode === 'wet' ? 'on' : ''}" data-mode="wet"><div class="t">WET-BULB</div><div class="n">${wetV == null ? '—' : Math.round(wetV) + '°'}</div><div class="u">${S.mode === 'wet' ? '✔ used for the answer' : 'tap to use'}</div></div>
+    </div>
+    <div class="lbl">${src} (°F). Snow guns really work off wet-bulb, which is lower than air temp when the air is dry.</div>
     <div class="verdict ${cls}">${verdict}</div>
     <div class="lbl">Forecasts that say it is cold enough right now</div>
     <div class="brow">${barHTML(nowPct)}<b>${nowPct}%</b></div>
@@ -430,6 +437,7 @@ function bindWL() {
   $('wlsave').onclick = () => { saveWL({ key: $('wlkey').value.trim(), sec: $('wlsec').value.trim(), id: $('wlid').value.trim() }); $('wlmsg').textContent = 'Connecting…'; load(); };
   $('wlclear').onclick = () => { saveWL({}); try { localStorage.removeItem(LOGK); } catch (e) {} $('wlkey').value = $('wlsec').value = $('wlid').value = ''; wl = null; $('wlmsg').textContent = 'Keys and the saved comparison log were removed from this browser.'; if (results.length) render(); };
 }
+$('simple').addEventListener('click', e => { const b = e.target.closest('.tbox'); if (!b) return; S.mode = b.dataset.mode; $('mode').value = S.mode; save(); render(); });
 bindWL(); bind(); load(); setInterval(load, 30 * 60 * 1000);
 </script>
 </body>
