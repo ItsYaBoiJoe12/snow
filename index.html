@@ -37,6 +37,7 @@ details summary{cursor:pointer;font-weight:600}
 .bar.hi i{background:#2f81f7}.bar.mid i{background:#d29922}.bar.lo i{background:#6e7681}
 .brow{display:flex;align-items:center;gap:10px;margin:6px 0}.brow b{min-width:44px;text-align:right;font-size:17px}
 .night{padding:9px 0;border-top:1px solid var(--line)}.night .nm{font-weight:700}.night .dt{color:var(--mut);font-size:13px}
+.win2{font-size:26px;font-weight:800;margin:2px 0 4px}.win2 .lv{font-size:14px;font-weight:600;color:var(--mut)}
 .how{color:var(--mut);font-size:13px;margin-top:12px;padding-top:10px;border-top:1px solid var(--line)}
 .pair{display:flex;gap:10px;margin:6px 0}.tbox{flex:1;border:2px solid var(--line);border-radius:12px;padding:8px 12px;cursor:pointer}.tbox.on{border-color:#2f81f7;background:rgba(47,129,247,.12)}.tbox .n{font-size:50px;font-weight:800;line-height:1.05}.tbox .t{font-size:12px;color:var(--mut)}.tbox .u{font-size:11px;font-weight:700;color:#79b8ff;min-height:15px}
 #more>summary{font-size:16px}#more>.card{margin-top:12px}.grn{color:#3fb950}.ghost{background:#30363d;border-color:#3d444d}
@@ -369,20 +370,30 @@ function renderSimple(o) {
   const minh = +S.minh, groups = new Map();
   all.forEach(r => { const k = nightKey(r.t); if (k) { if (!groups.has(k)) groups.set(k, []); groups.get(k).push(r); } });
   const tk = nightKey(Date.now() / 1000) || fDate.format(new Date());
+  const runsAt = (rs, minShare) => { // contiguous hours where enough forecasts agree
+    const out = []; let cur = null;
+    const close = () => { if (cur && cur.length >= minh) out.push(cur); cur = null; };
+    rs.forEach(r => { const sh = r.n ? r.nBelow / r.n : 0;
+      if (sh > 0 && sh >= minShare) { if (cur && r.t - cur[cur.length - 1].t === 3600) cur.push(r); else { close(); cur = [r]; } } else close(); });
+    close(); return out;
+  };
+  const pick = list => list.sort((x, y) => y.length - x.length || avgSh(y) - avgSh(x))[0];
+  const avgSh = w => w.reduce((s, r) => s + r.nBelow / r.n, 0) / w.length;
+  const nowT = Date.now() / 1000;
+  const span = w => { const s = w[0].t, e = w[w.length - 1].t + 3600; return (s <= nowT ? 'Now' : fHr.format(D(s))) + ' – ' + fHr.format(D(e)); };
   const nights = [...groups.entries()].slice(0, 5).map(([k, rs]) => {
-    let yesN = 0, tot = 0;
-    live.forEach(s => {
-      const ser = rs.map(r => { const v = r.vals.find(q => q.id === s.id); return v ? { t: r.t, v: v.v } : null; }).filter(Boolean);
-      if (ser.length < minh) return; tot++;
-      let run = 0, best = 0, prev = null;
-      ser.forEach(p => { run = p.v <= thr ? ((run > 0 && p.t - prev === 3600) ? run + 1 : 1) : 0; prev = p.t; best = Math.max(best, run); });
-      if (best >= minh) yesN++;
-    });
-    if (!tot) return '';
-    const p = Math.round(100 * yesN / tot), low = Math.min(...rs.map(r => r.mean));
     const nm = k === tk ? 'Tonight' : fWday.format(new Date(k + 'T12:00:00Z')) + ' night';
-    return `<div class="night"><div class="brow"><span class="nm" style="min-width:132px">${nm}</span>${barHTML(p)}<b>${p}%</b></div>
-      <div class="dt">${yesN} of ${tot} forecasts say ${minh}+ hours at or below ${thr}° · expected low about ${deg(low)}</div></div>`;
+    let w = pick(runsAt(rs, 0.5)), level = '';
+    if (!w) { w = pick(runsAt(rs, 0.3)); level = ' (low chance)'; }
+    if (!w) { w = pick(runsAt(rs, 0.01)); level = ' (long shot)'; }
+    if (!w) return `<div class="night"><div class="nm">${nm}</div><div class="dt">No ${minh}+ hour stretch at or below ${thr}° in any forecast.</div></div>`;
+    const sh = avgSh(w), p = Math.round(100 * sh), n = Math.max(...w.map(r => r.n)), low = w.reduce((m, r) => r.mean < m.mean ? r : m, w[0]);
+    const wide = pick(runsAt(rs, 0.01).filter(x => x[0].t <= w[0].t && x[x.length - 1].t >= w[w.length - 1].t));
+    const widerTxt = wide && (wide.length > w.length) ? `<div class="dt">Could stretch to ${span(wide)} if the colder forecasts are right.</div>` : '';
+    return `<div class="night"><div class="nm">${nm}</div>
+      <div class="win2">${span(w)}<span class="lv">${level}</span></div>
+      <div class="brow">${barHTML(p)}<b>${p}%</b></div>
+      <div class="dt">About ${Math.round(sh * n)} of ${n} forecasts say it's ${thr}° or colder during these hours · coldest about ${deg(low.mean)} around ${fHr.format(D(low.t))}</div>${widerTxt}</div>`;
   }).join('');
   $('simple').innerHTML = `<div class="lbl">Right now at Yawgoo Valley</div><div class="pair">
       <div class="tbox ${S.mode === 'air' ? 'on' : ''}" data-mode="air"><div class="t">AIR TEMP</div><div class="n">${airV == null ? '—' : Math.round(airV) + '°'}</div><div class="u">${S.mode === 'air' ? '✔ used for the answer' : 'tap to use'}</div></div>
@@ -392,8 +403,8 @@ function renderSimple(o) {
     <div class="verdict ${cls}">${verdict}</div>
     <div class="lbl">Forecasts that say it is cold enough right now</div>
     <div class="brow">${barHTML(nowPct)}<b>${nowPct}%</b></div>
-    <h2 style="margin-top:18px">Coming nights (6 PM – 8 AM)</h2>${nights || '<div class="lbl">No night data yet.</div>'}
-    <div class="how"><b>How to read this:</b> we check ${live.length} different weather forecasts. The percent is how many of them agree it will be ${thr}°F or colder, which is cold enough for snowmaking. <b>60% or more</b> = good chance. <b>Under 30%</b> = unlikely. The farther out the night, the less certain it is. Tap “Details, chart &amp; settings” below for the full chart.</div>`;
+    <h2 style="margin-top:18px">When can we make snow?</h2>${nights || '<div class="lbl">No night data yet.</div>'}
+    <div class="how"><b>How to read this:</b> we check ${live.length} different weather forecasts. For each night we show the best stretch of at least ${minh} hours when at least half of them say it will be ${thr}°F or colder, which is cold enough for snowmaking. The percent is how many forecasts agree during those hours: <b>60% or more</b> = good chance, <b>under 30%</b> = unlikely. The farther out the night, the less certain it is. Tap “Details, chart &amp; settings” for the full chart and every hour.</div>`;
 }
 function chart(rows, live, thr, actual) {
   if (!rows.length) return '<div style="color:var(--mut)">No data in range.</div>';
